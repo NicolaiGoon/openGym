@@ -4,9 +4,11 @@
 #
 # How to release:
 #   - Actions -> "Android release" -> Run workflow: releases the version in frontend/package.json
-#     (or the version typed into the box), as tag v<version>. Running it again for the same
-#     version replaces the files on that release.
-#   - or push a tag: git tag v1.4.7 && git push origin v1.4.7
+#     (or the version typed into the box). The files go onto the release v<version> or <version>
+#     if one exists already, otherwise onto a new release v<version>. Running it again for the
+#     same version replaces the files on that release.
+#   - or publish a release on GitHub (Releases -> Draft a new release), tag 1.4.7 or v1.4.7:
+#     the APK is added to it a few minutes later.
 #
 # Only the Standard APK (the catalogue's 180 px animations built in). The Plus/HD APKs and the
 # Play bundle need the upstream release machine's private animation folders and are not built here.
@@ -26,8 +28,8 @@
 name: Android release
 
 on:
-  push:
-    tags: ['v*']
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       version:
@@ -70,12 +72,13 @@ jobs:
         id: v
         env:
           INPUT_VERSION: ${{ github.event.inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           PKG="$(node -p "require('./frontend/package.json').version")"
           case "$GITHUB_REF" in
-            refs/tags/v*) VER="${GITHUB_REF_NAME#v}" ;;
-            *)            VER="${INPUT_VERSION:-$PKG}"; VER="${VER#v}" ;;
+            refs/tags/*) VER="${GITHUB_REF_NAME#v}" ;;
+            *)           VER="${INPUT_VERSION:-$PKG}"; VER="${VER#v}" ;;
           esac
           echo "$VER" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
             || { echo "::error::'$VER' is not a version like 1.4.7"; exit 1; }
@@ -89,7 +92,17 @@ jobs:
           sed -i "s/^\( *\)versionCode [0-9]*/\1versionCode $CODE/; s/^\( *\)versionName \"[^\"]*\"/\1versionName \"$VER\"/" "$GRADLE"
           grep -nE 'versionCode|versionName' "$GRADLE" | head -2
           echo "version=$VER" >> "$GITHUB_OUTPUT"
-          echo "tag=v$VER" >> "$GITHUB_OUTPUT"
+          # The release to put the APK on: the one that started this run, else an existing release
+          # of this version (tagged v1.4.7 or 1.4.7), else a new one tagged v<version>.
+          TAG="v$VER"
+          if [ "$GITHUB_EVENT_NAME" = release ]; then
+            TAG="$GITHUB_REF_NAME"
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            for t in "v$VER" "$VER"; do
+              if gh release view "$t" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then TAG="$t"; break; fi
+            done
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
 
       - run: npm ci --ignore-scripts --no-audit --no-fund
