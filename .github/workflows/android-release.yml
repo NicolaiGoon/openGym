@@ -1,0 +1,171 @@
+# The fork's own Android release: builds the sideloaded APK, signs it with the fork's key and puts
+# it on this repository's GitHub Releases page, where a phone can download it and where the in-app
+# updater looks for the next one (VITE_UPDATE_REPO, frontend/src/lib/update.js).
+#
+# How to release:
+#   - Actions -> "Android release" -> Run workflow: releases the version in frontend/package.json
+#     (or the version typed into the box), as tag v<version>. Running it again for the same
+#     version replaces the files on that release.
+#   - or push a tag: git tag v1.4.7 && git push origin v1.4.7
+#
+# Only the Standard APK (the catalogue's 180 px animations built in). The Plus/HD APKs and the
+# Play bundle need the upstream release machine's private animation folders and are not built here.
+#
+# Signing needs three repository secrets (Settings -> Secrets and variables -> Actions):
+#   ANDROID_KEYSTORE_B64       base64 of the keystore file
+#   ANDROID_KEYSTORE_PASSWORD  the keystore (and key) password
+#   ANDROID_KEY_ALIAS          the key's alias
+# Making the key once (keytool comes with any JDK):
+#   keytool -genkeypair -v -keystore opengym-release.jks -alias opengym -keyalg RSA -keysize 4096 -validity 10000
+# and its base64 for the secret:
+#   Linux/macOS:        base64 -w0 opengym-release.jks        (macOS: base64 -i opengym-release.jks)
+#   Windows PowerShell: [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\opengym-release.jks")) | Set-Clipboard
+# KEEP THAT KEYSTORE: Android installs an update only over an app signed with the same key.
+#
+# A pull request that changes this file builds an unsigned APK as a dry run and releases nothing.
+name: Android release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, e.g. 1.4.7 (empty: the one in frontend/package.json)'
+        required: false
+  pull_request:
+    paths: ['.github/workflows/android-release.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DRY_RUN: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+
+      - name: Version
+        id: v
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          PKG="$(node -p "require('./frontend/package.json').version")"
+          case "$GITHUB_REF" in
+            refs/tags/v*) VER="${GITHUB_REF_NAME#v}" ;;
+            *)            VER="${INPUT_VERSION:-$PKG}"; VER="${VER#v}" ;;
+          esac
+          echo "$VER" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
+            || { echo "::error::'$VER' is not a version like 1.4.7"; exit 1; }
+          GRADLE=frontend/android/app/build.gradle
+          BASE_CODE="$(sed -n 's/^ *versionCode \([0-9]*\).*/\1/p' "$GRADLE" | head -1)"
+          # Every run gets a higher versionCode than the one before it (the run number only grows),
+          # so each release installs over the last one, also when the version did not change.
+          CODE=$((BASE_CODE + GITHUB_RUN_NUMBER))
+          # The app shows and compares this version (__APP_VERSION__ comes from package.json).
+          node -e "const f='frontend/package.json',p=require('./'+f);p.version='$VER';require('fs').writeFileSync(f,JSON.stringify(p,null,2)+'\n')"
+          sed -i "s/^\( *\)versionCode [0-9]*/\1versionCode $CODE/; s/^\( *\)versionName \"[^\"]*\"/\1versionName \"$VER\"/" "$GRADLE"
+          grep -nE 'versionCode|versionName' "$GRADLE" | head -2
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VER" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: frontend
+
+      # The phone bundle + cap sync. VITE_UPDATE_REPO: the app checks this repository's releases
+      # for updates, not upstream's (whose APKs carry another key and would not install).
+      - name: Phone bundle
+        working-directory: frontend
+        env:
+          VITE_UPDATE_REPO: ${{ github.repository }}
+          VITE_APK_VARIANT: standard
+        run: npm run build:mobile
+
+      - name: Sideload APK
+        working-directory: frontend/android
+        run: ./gradlew --no-daemon assembleSideloadRelease
+
+      - name: Sign
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          VER: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          UNSIGNED=frontend/android/app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk
+          mkdir -p out
+          if [ "$DRY_RUN" = true ]; then
+            "$BT/zipalign" -f -p 4 "$UNSIGNED" "out/openGym-$VER-unsigned.apk"
+            echo "Dry run: unsigned APK, nothing is released."
+          else
+            if [ -z "$ANDROID_KEYSTORE_B64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ]; then
+              echo "::error::Set the ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS secrets (see the top of this workflow)."
+              exit 1
+            fi
+            KS="$RUNNER_TEMP/release.jks"
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$KS"
+            "$BT/zipalign" -f -p 4 "$UNSIGNED" "$RUNNER_TEMP/aligned.apk"
+            "$BT/apksigner" sign --ks "$KS" \
+              --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEYSTORE_PASSWORD \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --out "out/openGym-$VER.apk" "$RUNNER_TEMP/aligned.apk"
+            rm -f "$KS" "out/openGym-$VER.apk.idsig"
+            "$BT/apksigner" verify --print-certs "out/openGym-$VER.apk" | grep -i 'SHA-256'
+          fi
+          # The in-app updater refuses an APK without its checksum file next to it.
+          cd out
+          for apk in *.apk; do sha256sum "$apk" > "$apk.sha256"; done
+          cat ./*.apk.sha256 > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Keep the dry-run APK for a week
+        if: env.DRY_RUN == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: opengym-apk-unsigned
+          path: out/*
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Publish the GitHub release
+        if: env.DRY_RUN != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+          VER: ${{ steps.v.outputs.version }}
+          CODE: ${{ steps.v.outputs.code }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "openGym $VER" --latest \
+              --notes "Android APK built from ${GITHUB_SHA::8} (versionCode $CODE). Download openGym-$VER.apk below and open it on your phone."
+          fi
+          echo "### Released [$TAG](https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG)" >> "$GITHUB_STEP_SUMMARY"
