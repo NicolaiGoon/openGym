@@ -270,7 +270,9 @@ function jefitWorkouts(data, R, unit, byDay) {
     if (!good.length) continue
     const id = R.resolve(log.key)
     const entry = g.ex.get(id) || { sets: [], keys: new Set() }
-    entry.keys.add(log.key)
+    // Jefit's own date for the log: a note carries the same one. The session's day above comes
+    // from its clock in this time zone and can be a day off from it.
+    entry.keys.add(log.date + '|' + log.key)
     for (const s of good) entry.sets.push({ w: conv(s.w), r: s.r, done: true })
     if (!String(id).startsWith('im')) matchedSets += good.length
     sets += good.length
@@ -282,7 +284,7 @@ function jefitWorkouts(data, R, unit, byDay) {
     .map(g => {
       const entries = [...g.ex.entries()].map(([id, e]) => {
         const mx = Math.max(0, ...e.sets.filter(s => !isWarmupRow(s)).map(s => s.w || 0))
-        const note = [...e.keys].flatMap(k => notes.get(g.d + '|' + k) || []).join(' · ').slice(0, 280)
+        const note = [...e.keys].flatMap(k => notes.get(k) || []).join(' · ').slice(0, 280)
         return { id, sets: e.sets, topW: mx || null, ...(note ? { note } : {}) }
       })
       const w = {
