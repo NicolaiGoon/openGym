@@ -12,9 +12,14 @@
 # Play bundle need the upstream release machine's private animation folders and are not built here.
 #
 # Signing needs three repository secrets (Settings -> Secrets and variables -> Actions):
-#   ANDROID_KEYSTORE_B64       base64 of the keystore file (base64 -w0 opengym-release.jks)
+#   ANDROID_KEYSTORE_B64       base64 of the keystore file
 #   ANDROID_KEYSTORE_PASSWORD  the keystore (and key) password
 #   ANDROID_KEY_ALIAS          the key's alias
+# Making the key once (keytool comes with any JDK):
+#   keytool -genkeypair -v -keystore opengym-release.jks -alias opengym -keyalg RSA -keysize 4096 -validity 10000
+# and its base64 for the secret:
+#   Linux/macOS:        base64 -w0 opengym-release.jks        (macOS: base64 -i opengym-release.jks)
+#   Windows PowerShell: [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\opengym-release.jks")) | Set-Clipboard
 # KEEP THAT KEYSTORE: Android installs an update only over an app signed with the same key.
 #
 # A pull request that changes this file builds an unsigned APK as a dry run and releases nothing.
