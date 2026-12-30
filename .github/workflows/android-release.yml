@@ -102,7 +102,13 @@ jobs:
         env:
           VITE_UPDATE_REPO: ${{ github.repository }}
           VITE_APK_VARIANT: standard
-        run: npm run build:mobile
+        run: |
+          npm run build:mobile
+          # The updater must ask this repository: upstream's APKs carry another key.
+          grep -rqF "repos/$VITE_UPDATE_REPO/releases" android/app/src/main/assets/public \
+            || grep -rqF "$VITE_UPDATE_REPO" android/app/src/main/assets/public \
+            || { echo "::error::the phone bundle does not name $VITE_UPDATE_REPO for updates"; exit 1; }
+          echo "in-app updater checks $VITE_UPDATE_REPO"
 
       - name: Sideload APK
         working-directory: frontend/android
