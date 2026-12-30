@@ -10,7 +10,7 @@ You only need this if you want to build from source. The ready-made APK is on
 
 | Tool | Version | Check it with |
 |---|---|---|
-| [Node.js](https://nodejs.org) | 20 or newer | `node -v` |
+| [Node.js](https://nodejs.org) | 22 or newer | `node -v` |
 | [JDK](https://adoptium.net) | 21 | `java -version` |
 | [Android Studio](https://developer.android.com/studio) | any recent | it installs the Android SDK |
 
